@@ -447,6 +447,117 @@ bool Shoehorn::ParseAndMergeJson(const FString& JsonText, const FString& SourceL
 
 	OutRuleSet.LoadedFiles.AddUnique(SourceLabel);
 
+	const TArray<TSharedPtr<FJsonValue>>* RulesSection = nullptr;
+	if (Root->TryGetArrayField(TEXT("rules"), RulesSection))
+	{
+		for (int32 RuleIndex = 0; RuleIndex < RulesSection->Num(); ++RuleIndex)
+		{
+			const TSharedPtr<FJsonValue>& Item = (*RulesSection)[RuleIndex];
+			if (!Item.IsValid() || Item->Type != EJson::Object)
+			{
+				OutRuleSet.ParseErrors.Add(FString::Printf(
+					TEXT("%s: rules[%d] must be an object"), *SourceLabel, RuleIndex));
+				continue;
+			}
+
+			const TSharedPtr<FJsonObject> Obj = Item->AsObject();
+			FShoehornBulkPropertyRule Rule;
+			Rule.Source = SourceLabel;
+
+			if (!Obj->TryGetStringField(TEXT("match"), Rule.Match) || Rule.Match.IsEmpty())
+			{
+				OutRuleSet.ParseErrors.Add(FString::Printf(
+					TEXT("%s: rules[%d] requires a non-empty 'match' string"), *SourceLabel, RuleIndex));
+				continue;
+			}
+
+			const TSharedPtr<FJsonObject>* WhereObj = nullptr;
+			if (Obj->TryGetObjectField(TEXT("where"), WhereObj))
+			{
+				const TArray<TSharedPtr<FJsonValue>>* WithArr = nullptr;
+				if ((*WhereObj)->TryGetArrayField(TEXT("withFlags"), WithArr))
+				{
+					for (const TSharedPtr<FJsonValue>& FlagItem : *WithArr)
+					{
+						if (FlagItem.IsValid() && FlagItem->Type == EJson::String)
+						{
+							Rule.WithFlags.Add(FlagItem->AsString());
+						}
+					}
+				}
+				const TArray<TSharedPtr<FJsonValue>>* WithoutArr = nullptr;
+				if ((*WhereObj)->TryGetArrayField(TEXT("withoutFlags"), WithoutArr))
+				{
+					for (const TSharedPtr<FJsonValue>& FlagItem : *WithoutArr)
+					{
+						if (FlagItem.IsValid() && FlagItem->Type == EJson::String)
+						{
+							Rule.WithoutFlags.Add(FlagItem->AsString());
+						}
+					}
+				}
+				bool bBpSupported = true;
+				if ((*WhereObj)->TryGetBoolField(TEXT("blueprintSupported"), bBpSupported))
+				{
+					Rule.bBlueprintSupported = bBpSupported;
+				}
+			}
+
+			FString AccessStr;
+			if (Obj->TryGetStringField(TEXT("access"), AccessStr))
+			{
+				FShoehornPropertyRule Temp;
+				ApplyPropertyShorthand(AccessStr, Temp, SourceLabel, OutRuleSet);
+				Rule.Access = Temp.Access;
+				Rule.bEdit = Rule.bEdit || Temp.bEdit;
+			}
+			bool bEditVal = false;
+			if (Obj->TryGetBoolField(TEXT("edit"), bEditVal) && bEditVal)
+			{
+				Rule.bEdit = true;
+			}
+			bool bStripEditConst = false;
+			if (Obj->TryGetBoolField(TEXT("stripEditConst"), bStripEditConst) && bStripEditConst)
+			{
+				Rule.bEdit = true;
+			}
+
+			const TArray<TSharedPtr<FJsonValue>>* SetArr = nullptr;
+			if (Obj->TryGetArrayField(TEXT("setFlags"), SetArr))
+			{
+				for (const TSharedPtr<FJsonValue>& FlagItem : *SetArr)
+				{
+					if (FlagItem.IsValid() && FlagItem->Type == EJson::String)
+					{
+						Rule.SetFlags.Add(FlagItem->AsString());
+					}
+				}
+			}
+			const TArray<TSharedPtr<FJsonValue>>* ClearArr = nullptr;
+			if (Obj->TryGetArrayField(TEXT("clearFlags"), ClearArr))
+			{
+				for (const TSharedPtr<FJsonValue>& FlagItem : *ClearArr)
+				{
+					if (FlagItem.IsValid() && FlagItem->Type == EJson::String)
+					{
+						Rule.ClearFlags.Add(FlagItem->AsString());
+					}
+				}
+			}
+
+			if (Rule.Access == EShoehornPropertyAccess::None && !Rule.bEdit
+				&& Rule.SetFlags.Num() == 0 && Rule.ClearFlags.Num() == 0)
+			{
+				OutRuleSet.ParseErrors.Add(FString::Printf(
+					TEXT("%s: rules[%d] ('%s') has no action (set access, edit, setFlags, or clearFlags)"),
+					*SourceLabel, RuleIndex, *Rule.Match));
+				continue;
+			}
+
+			OutRuleSet.Rules.Add(MoveTemp(Rule));
+		}
+	}
+
 	const TSharedPtr<FJsonObject>* PropsSection = nullptr;
 	if (Root->TryGetObjectField(TEXT("properties"), PropsSection))
 	{

@@ -4,6 +4,10 @@
 #include "Engine/Blueprint.h"
 #include "Engine/BlueprintGeneratedClass.h"
 #include "Runtime/Launch/Resources/Version.h"
+#if ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 3)
+#include "UObject/PropertyOptional.h"
+#endif
+#include "UObject/UObjectIterator.h"
 #include "UObject/UnrealType.h"
 
 namespace
@@ -742,6 +746,181 @@ namespace
 		}
 		return false;
 	}
+
+	bool IsPropertyTypeBlueprintSupported(const FProperty* Property)
+	{
+		if (!Property)
+		{
+			return false;
+		}
+		if (const FArrayProperty* ArrayProp = CastField<FArrayProperty>(Property))
+		{
+			return IsPropertyTypeBlueprintSupported(ArrayProp->Inner);
+		}
+		if (const FSetProperty* SetProp = CastField<FSetProperty>(Property))
+		{
+			return IsPropertyTypeBlueprintSupported(SetProp->ElementProp);
+		}
+		if (const FMapProperty* MapProp = CastField<FMapProperty>(Property))
+		{
+			if (MapProp->ValueProp && CastField<FWeakObjectProperty>(MapProp->ValueProp))
+			{
+				return false;
+			}
+			return IsPropertyTypeBlueprintSupported(MapProp->KeyProp)
+				&& IsPropertyTypeBlueprintSupported(MapProp->ValueProp);
+		}
+#if ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 3)
+		if (const FOptionalProperty* OptionalProp = CastField<FOptionalProperty>(Property))
+		{
+			return IsPropertyTypeBlueprintSupported(OptionalProp->GetValueProperty());
+		}
+#endif
+
+		if (Property->IsA<FBoolProperty>()) return true;
+		if (Property->IsA<FIntProperty>()) return true;
+		if (Property->IsA<FInt64Property>()) return true;
+		if (Property->IsA<FFloatProperty>()) return true;
+		if (Property->IsA<FDoubleProperty>()) return true;
+		if (Property->IsA<FByteProperty>()) return true;
+		if (Property->IsA<FNameProperty>()) return true;
+		if (Property->IsA<FStrProperty>()) return true;
+		if (Property->IsA<FTextProperty>()) return true;
+		if (Property->IsA<FEnumProperty>()) return true;
+		if (Property->IsA<FInterfaceProperty>()) return true;
+		if (Property->IsA<FClassProperty>()) return true;
+		if (Property->IsA<FSoftClassProperty>()) return true;
+		if (Property->IsA<FSoftObjectProperty>()) return true;
+		if (Property->IsA<FObjectPropertyBase>()) return true;
+		if (Property->IsA<FStructProperty>()) return true;
+		if (Property->IsA<FDelegateProperty>()) return true;
+		if (Property->IsA<FMulticastDelegateProperty>()) return true;
+		if (Property->IsA<FFieldPathProperty>()) return true;
+
+		return false;
+	}
+
+	struct FCompiledBulkRule
+	{
+		const FShoehornBulkPropertyRule* Rule = nullptr;
+		int32 Index = 0;
+		EPropertyFlags WithMask = CPF_None;
+		EPropertyFlags WithoutMask = CPF_None;
+		EPropertyFlags SetMask = CPF_None;
+		EPropertyFlags ClearMask = CPF_None;
+		bool bRequireBlueprintSupported = false;
+		bool bValid = true;
+	};
+
+	FCompiledBulkRule CompileBulkRule(const FShoehornBulkPropertyRule& Rule, int32 Index, FShoehornApplyStats& Stats)
+	{
+		FCompiledBulkRule Out;
+		Out.Rule = &Rule;
+		Out.Index = Index;
+		Out.bRequireBlueprintSupported = Rule.bBlueprintSupported.IsSet()
+			? Rule.bBlueprintSupported.GetValue()
+			: (Rule.Access != EShoehornPropertyAccess::None);
+
+		const FString ContextLabel = FString::Printf(TEXT("rules[%d] '%s'"), Index, *Rule.Match);
+
+		auto ParseMask = [&](const TSet<FString>& Names, EPropertyFlags& Mask)
+		{
+			for (const FString& FlagName : Names)
+			{
+				EPropertyFlags Flag = CPF_None;
+				if (ParsePropertyFlag(FlagName, Flag))
+				{
+					Mask |= Flag;
+				}
+				else
+				{
+					UE_LOG(LogShoehorn, Error, TEXT("%s: unknown property flag '%s' (from %s)"),
+						*ContextLabel, *FlagName, *Rule.Source);
+					++Stats.Errors;
+					Out.bValid = false;
+				}
+			}
+		};
+
+		ParseMask(Rule.WithFlags, Out.WithMask);
+		ParseMask(Rule.WithoutFlags, Out.WithoutMask);
+		ParseMask(Rule.SetFlags, Out.SetMask);
+		ParseMask(Rule.ClearFlags, Out.ClearMask);
+		return Out;
+	}
+
+	int32 ApplyCompiledBulkRuleToStruct(const FCompiledBulkRule& Compiled, UStruct* Struct, FShoehornApplyStats& Stats)
+	{
+		if (!Compiled.bValid || !Compiled.Rule || !Struct)
+		{
+			return 0;
+		}
+		if (!Struct->GetPathName().MatchesWildcard(Compiled.Rule->Match, ESearchCase::IgnoreCase))
+		{
+			return 0;
+		}
+
+		int32 Patched = 0;
+		const FShoehornBulkPropertyRule& Rule = *Compiled.Rule;
+		for (TFieldIterator<FProperty> It(Struct, EFieldIteratorFlags::ExcludeSuper); It; ++It)
+		{
+			FProperty* Prop = *It;
+			if (!Prop)
+			{
+				continue;
+			}
+			if (Compiled.WithMask != CPF_None && (Prop->PropertyFlags & Compiled.WithMask) != Compiled.WithMask)
+			{
+				continue;
+			}
+			if (Compiled.WithoutMask != CPF_None && (Prop->PropertyFlags & Compiled.WithoutMask) != CPF_None)
+			{
+				continue;
+			}
+			if (Compiled.bRequireBlueprintSupported && !IsPropertyTypeBlueprintSupported(Prop))
+			{
+				continue;
+			}
+
+			const EPropertyFlags OrigFlags = Prop->PropertyFlags;
+
+			if (Rule.Access == EShoehornPropertyAccess::Readable)
+			{
+				if (!Prop->HasAnyPropertyFlags(CPF_BlueprintVisible))
+				{
+					Prop->SetPropertyFlags(CPF_BlueprintVisible | CPF_BlueprintReadOnly);
+				}
+			}
+			else if (Rule.Access == EShoehornPropertyAccess::Writable)
+			{
+				Prop->SetPropertyFlags(CPF_BlueprintVisible);
+				Prop->ClearPropertyFlags(CPF_BlueprintReadOnly | CPF_Protected);
+			}
+
+			if (Rule.bEdit)
+			{
+				Prop->SetPropertyFlags(CPF_Edit);
+				Prop->ClearPropertyFlags(CPF_EditConst | CPF_DisableEditOnInstance | CPF_DisableEditOnTemplate);
+			}
+
+			if (Compiled.SetMask != CPF_None)
+			{
+				Prop->SetPropertyFlags(Compiled.SetMask);
+			}
+			if (Compiled.ClearMask != CPF_None)
+			{
+				Prop->ClearPropertyFlags(Compiled.ClearMask);
+			}
+
+			if (Prop->PropertyFlags != OrigFlags)
+			{
+				++Patched;
+				++Stats.PropertiesApplied;
+			}
+		}
+
+		return Patched;
+	}
 }
 
 UClass* Shoehorn::ResolveWidestCommonAncestor(
@@ -821,6 +1000,55 @@ FShoehornApplyStats Shoehorn::ApplyRuleSet(const FShoehornRuleSet& RuleSet, TSet
 {
 	FShoehornApplyStats Stats;
 
+	if (RuleSet.Rules.Num() > 0)
+	{
+		TArray<FCompiledBulkRule> CompiledRules;
+		CompiledRules.Reserve(RuleSet.Rules.Num());
+		for (int32 i = 0; i < RuleSet.Rules.Num(); ++i)
+		{
+			CompiledRules.Add(CompileBulkRule(RuleSet.Rules[i], i, Stats));
+		}
+
+		TArray<int32> PatchedCounts;
+		PatchedCounts.SetNumZeroed(CompiledRules.Num());
+
+		for (TObjectIterator<UStruct> It; It; ++It)
+		{
+			UStruct* Struct = *It;
+			if (!Struct || (!Struct->IsA<UClass>() && !Struct->IsA<UScriptStruct>()))
+			{
+				continue;
+			}
+			for (int32 i = 0; i < CompiledRules.Num(); ++i)
+			{
+				PatchedCounts[i] += ApplyCompiledBulkRuleToStruct(CompiledRules[i], Struct, Stats);
+			}
+		}
+
+		for (int32 i = 0; i < CompiledRules.Num(); ++i)
+		{
+			if (!CompiledRules[i].bValid)
+			{
+				continue;
+			}
+			const FShoehornBulkPropertyRule& Rule = *CompiledRules[i].Rule;
+			const FString Key = FString::Printf(TEXT("bulk:%d:%s"), i, *Rule.Match.ToLower());
+			if (PatchedCounts[i] > 0)
+			{
+				if (AppliedKeys)
+				{
+					AppliedKeys->Add(Key);
+				}
+			}
+			else if (!Rule.Match.StartsWith(TEXT("/Game/"), ESearchCase::IgnoreCase)
+				&& !(AppliedKeys && AppliedKeys->Contains(Key)))
+			{
+				const FString ContextLabel = FString::Printf(TEXT("rules[%d] '%s'"), i, *Rule.Match);
+				ReportNoOp(ContextLabel, { Rule.Source }, Stats);
+			}
+		}
+	}
+
 	for (const auto& TypePair : RuleSet.Properties)
 	{
 		const bool bIsScript = TypePair.Key.StartsWith(TEXT("/Script/"));
@@ -898,6 +1126,12 @@ FShoehornApplyStats Shoehorn::ApplyRulesToObject(const FShoehornRuleSet& RuleSet
 	if (!TargetStruct)
 	{
 		return Stats;
+	}
+
+	for (int32 i = 0; i < RuleSet.Rules.Num(); ++i)
+	{
+		const FCompiledBulkRule Compiled = CompileBulkRule(RuleSet.Rules[i], i, Stats);
+		ApplyCompiledBulkRuleToStruct(Compiled, TargetStruct, Stats);
 	}
 
 	for (const auto& TypePair : RuleSet.Properties)

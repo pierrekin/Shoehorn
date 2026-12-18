@@ -25,6 +25,18 @@ Override files use JSONC (JSON with `//` and `/* */` comments):
 
 ```jsonc
 {
+  "rules": [
+    {
+      "match": "/Script/MyGame.*",
+      "where": { "withFlags": ["CPF_Edit"], "withoutFlags": ["CPF_EditConst"] },
+      "access": "writable"
+    },
+    {
+      "match": "/Script/MyGame.*",
+      "where": { "withFlags": ["CPF_Edit", "CPF_EditConst"] },
+      "access": "readable"
+    }
+  ],
   "properties": {
     "/Script/MyGame.House": {
       // Allow mods to adjust house capacity
@@ -56,6 +68,7 @@ Override files use JSONC (JSON with `//` and `/* */` comments):
 
 ### Options
 
+- **Rules**: wildcard rules applied before explicit overrides. Each entry has `match` (glob against the type path), optional `where` (`withFlags`, `withoutFlags`, `blueprintSupported`), and property actions (`access`, `edit`, `setFlags`, `clearFlags`).
 - **Properties**: `"readable"`, `"writable"`, `"edit"` (clears `CPF_EditConst`), or an object with `access`, `edit`, `widen` (`{ "from": "...", "to": "..." }`), `retype` (`{ "from": "UInt16Property", "to": "IntProperty" }` for compatible scalar fields), `setFlags`, and `clearFlags`.
 - **Functions**: `"callable"`, `"pure"`, `"overrideable"`, or an object with `callable`, `pure`, `overrideable`, `widenParams` (`{ "ParamName": { "from": "...", "to": "..." } }`), `setFlags`, and `clearFlags`.
 - **Types**: `"blueprintType"`, `"blueprintable"`.

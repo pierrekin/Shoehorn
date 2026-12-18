@@ -47,8 +47,23 @@ struct FShoehornTypeRule
 	TArray<FString> Sources;
 };
 
+struct FShoehornBulkPropertyRule
+{
+	FString Match; // Wildcard pattern matched against UStruct::GetPathName(), e.g. "/Script/MyGame.*"
+	TSet<FString> WithFlags;
+	TSet<FString> WithoutFlags;
+	TOptional<bool> bBlueprintSupported;
+	EShoehornPropertyAccess Access = EShoehornPropertyAccess::None;
+	bool bEdit = false;
+	TSet<FString> SetFlags;
+	TSet<FString> ClearFlags;
+	FString Source;
+};
+
 struct FShoehornRuleSet
 {
+	// Bulk pattern rules applied before explicit per-type overrides
+	TArray<FShoehornBulkPropertyRule> Rules;
 	// Keyed by canonicalized type path (e.g. "/Script/ProjectArco.House" or "/Game/UI/Foo.Foo_C")
 	TMap<FString, TMap<FString, FShoehornPropertyRule>> Properties;
 	TMap<FString, TMap<FString, FShoehornFunctionRule>> Functions;
@@ -58,6 +73,7 @@ struct FShoehornRuleSet
 
 	void Reset()
 	{
+		Rules.Reset();
 		Properties.Reset();
 		Functions.Reset();
 		Types.Reset();
@@ -67,7 +83,7 @@ struct FShoehornRuleSet
 
 	bool IsEmpty() const
 	{
-		return Properties.Num() == 0 && Functions.Num() == 0 && Types.Num() == 0;
+		return Rules.Num() == 0 && Properties.Num() == 0 && Functions.Num() == 0 && Types.Num() == 0;
 	}
 };
 
