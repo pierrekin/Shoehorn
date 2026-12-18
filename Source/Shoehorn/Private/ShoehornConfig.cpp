@@ -372,7 +372,6 @@ TArray<FString> Shoehorn::DiscoverConfigFiles()
 	TArray<FString> Patterns;
 	if (Settings->bLoadProjectConfig)
 	{
-		Patterns.Add(TEXT("Config/Shoehorn.json"));
 		Patterns.Add(TEXT("Config/Shoehorn.jsonc"));
 	}
 	Patterns.Append(Settings->OverridePaths);

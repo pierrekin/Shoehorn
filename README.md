@@ -8,7 +8,7 @@ Copy this repository into `Plugins/Shoehorn` in your Unreal project and enable `
 
 ## Configuration
 
-By default, Shoehorn reads `Config/Shoehorn.json` and `Config/Shoehorn.jsonc`.
+By default, Shoehorn reads `Config/Shoehorn.jsonc`.
 
 To load additional files or per-mod overrides, configure `OverridePaths` in `Config/DefaultShoehorn.ini` (or under **Project Settings → Plugins → Shoehorn**):
 
