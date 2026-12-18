@@ -11,15 +11,19 @@ enum class EShoehornPropertyAccess : uint8
 	Writable = 2,
 };
 
+struct FShoehornTypeChange
+{
+	FString From;
+	FString To;
+	FString Source;
+};
+
 struct FShoehornPropertyRule
 {
 	EShoehornPropertyAccess Access = EShoehornPropertyAccess::None;
 	bool bEdit = false; // sets CPF_Edit, clears CPF_EditConst
-	FString WidenClassPath;
-	TArray<FString> WidenCandidatePaths;
-	TArray<FString> WidenSources;
-	TArray<FString> RetypeCandidates;
-	TArray<FString> RetypeSources;
+	TArray<FShoehornTypeChange> Widens;
+	TArray<FShoehornTypeChange> Retypes;
 	TSet<FString> SetFlags;
 	TSet<FString> ClearFlags;
 	TArray<FString> Sources;
@@ -30,8 +34,7 @@ struct FShoehornFunctionRule
 	bool bCallable = false;
 	bool bPure = false;
 	bool bOverrideable = false;
-	TMap<FString, TArray<FString>> WidenParamCandidates;
-	TMap<FString, TArray<FString>> WidenParamSources;
+	TMap<FString, TArray<FShoehornTypeChange>> WidenParams;
 	TSet<FString> SetFlags;
 	TSet<FString> ClearFlags;
 	TArray<FString> Sources;
@@ -96,11 +99,11 @@ namespace Shoehorn
 	// Apply any rules matching a single newly-loaded UObject (e.g. UBlueprint or UBlueprintGeneratedClass)
 	FShoehornApplyStats ApplyRulesToObject(const FShoehornRuleSet& RuleSet, UObject* LoadedObject, TSet<FString>* AppliedKeys = nullptr);
 
-	// Resolve the most general ancestor among CandidatePaths (returns empty string if incompatible)
+	// Resolve the most general ancestor among Widens after asserting every From matches OriginalClass
 	UClass* ResolveWidestCommonAncestor(
 		UClass* OriginalClass,
-		const TArray<FString>& CandidatePaths,
-		const TArray<FString>& Sources,
+		const TArray<FShoehornTypeChange>& Widens,
 		const FString& ContextLabel,
-		FString& OutError);
+		FString& OutError,
+		bool bSkipFromCheck = false);
 }

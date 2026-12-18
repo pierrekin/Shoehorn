@@ -200,6 +200,31 @@ namespace
 		}
 	}
 
+	bool ParseTypeChangeObject(
+		const TSharedPtr<FJsonValue>& FieldVal,
+		const FString& FieldName,
+		const FString& SourceLabel,
+		FShoehornTypeChange& OutChange,
+		FShoehornRuleSet& OutRuleSet)
+	{
+		if (!FieldVal.IsValid() || FieldVal->Type != EJson::Object)
+		{
+			OutRuleSet.ParseErrors.Add(FString::Printf(
+				TEXT("%s: '%s' must be an object with 'from' and 'to'"), *SourceLabel, *FieldName));
+			return false;
+		}
+		const TSharedPtr<FJsonObject> Obj = FieldVal->AsObject();
+		if (!Obj->TryGetStringField(TEXT("from"), OutChange.From) || OutChange.From.IsEmpty()
+			|| !Obj->TryGetStringField(TEXT("to"), OutChange.To) || OutChange.To.IsEmpty())
+		{
+			OutRuleSet.ParseErrors.Add(FString::Printf(
+				TEXT("%s: '%s' requires non-empty 'from' and 'to' strings"), *SourceLabel, *FieldName));
+			return false;
+		}
+		OutChange.Source = SourceLabel;
+		return true;
+	}
+
 	void MergePropertyRule(const TSharedPtr<FJsonValue>& Val, FShoehornPropertyRule& Rule, const FString& SourceLabel, FShoehornRuleSet& OutRuleSet)
 	{
 		Rule.Sources.AddUnique(SourceLabel);
@@ -240,17 +265,21 @@ namespace
 			{
 				Rule.bEdit = true;
 			}
-			FString WidenStr;
-			if (Obj->TryGetStringField(TEXT("widen"), WidenStr) && !WidenStr.IsEmpty())
+			if (const TSharedPtr<FJsonValue>* WidenVal = Obj->Values.Find(TEXT("widen")))
 			{
-				Rule.WidenCandidatePaths.Add(WidenStr);
-				Rule.WidenSources.Add(SourceLabel);
+				FShoehornTypeChange Change;
+				if (ParseTypeChangeObject(*WidenVal, TEXT("widen"), SourceLabel, Change, OutRuleSet))
+				{
+					Rule.Widens.Add(MoveTemp(Change));
+				}
 			}
-			FString RetypeStr;
-			if (Obj->TryGetStringField(TEXT("retype"), RetypeStr) && !RetypeStr.IsEmpty())
+			if (const TSharedPtr<FJsonValue>* RetypeVal = Obj->Values.Find(TEXT("retype")))
 			{
-				Rule.RetypeCandidates.Add(RetypeStr);
-				Rule.RetypeSources.Add(SourceLabel);
+				FShoehornTypeChange Change;
+				if (ParseTypeChangeObject(*RetypeVal, TEXT("retype"), SourceLabel, Change, OutRuleSet))
+				{
+					Rule.Retypes.Add(MoveTemp(Change));
+				}
 			}
 			const TArray<TSharedPtr<FJsonValue>>* SetArr = nullptr;
 			if (Obj->TryGetArrayField(TEXT("setFlags"), SetArr))
@@ -326,11 +355,10 @@ namespace
 			{
 				for (const auto& Pair : (*WidenParams)->Values)
 				{
-					if (Pair.Value.IsValid() && Pair.Value->Type == EJson::String)
+					FShoehornTypeChange Change;
+					if (ParseTypeChangeObject(Pair.Value, TEXT("widenParams"), SourceLabel, Change, OutRuleSet))
 					{
-						const FString ParamKey(Pair.Key);
-						Rule.WidenParamCandidates.FindOrAdd(ParamKey).Add(Pair.Value->AsString());
-						Rule.WidenParamSources.FindOrAdd(ParamKey).Add(SourceLabel);
+						Rule.WidenParams.FindOrAdd(FString(Pair.Key)).Add(MoveTemp(Change));
 					}
 				}
 			}

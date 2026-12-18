@@ -12,11 +12,8 @@ class FShoehornModule : public IModuleInterface
 public:
 	virtual void StartupModule() override
 	{
-		PostEngineInitHandle = FCoreDelegates::GetOnPostEngineInit().AddRaw(
-			this, &FShoehornModule::OnPostEngineInit);
-
-		ModulesChangedHandle = FModuleManager::Get().OnModulesChanged().AddRaw(
-			this, &FShoehornModule::OnModulesChanged);
+		AllModulesLoadedHandle = FCoreDelegates::OnAllModuleLoadingPhasesComplete.AddRaw(
+			this, &FShoehornModule::LoadAndApply);
 
 		AssetLoadedHandle = FCoreUObjectDelegates::OnAssetLoaded.AddRaw(
 			this, &FShoehornModule::OnAssetLoaded);
@@ -30,23 +27,14 @@ public:
 			TEXT("Shoehorn.Reload"),
 			TEXT("Re-scan Shoehorn config files and re-apply overrides."),
 			FConsoleCommandDelegate::CreateRaw(this, &FShoehornModule::LoadAndApply));
-
-		// Apply immediately for commandlets (where OnPostEngineInit may not fire before Main)
-		// and for projects where Suzie has already loaded.
-		LoadAndApply();
 	}
 
 	virtual void ShutdownModule() override
 	{
-		if (PostEngineInitHandle.IsValid())
+		if (AllModulesLoadedHandle.IsValid())
 		{
-			FCoreDelegates::GetOnPostEngineInit().Remove(PostEngineInitHandle);
-			PostEngineInitHandle.Reset();
-		}
-		if (ModulesChangedHandle.IsValid())
-		{
-			FModuleManager::Get().OnModulesChanged().Remove(ModulesChangedHandle);
-			ModulesChangedHandle.Reset();
+			FCoreDelegates::OnAllModuleLoadingPhasesComplete.Remove(AllModulesLoadedHandle);
+			AllModulesLoadedHandle.Reset();
 		}
 		if (AssetLoadedHandle.IsValid())
 		{
@@ -66,22 +54,6 @@ public:
 	}
 
 private:
-	void OnPostEngineInit()
-	{
-		if (!bAppliedAfterSuzie)
-		{
-			LoadAndApply();
-		}
-	}
-
-	void OnModulesChanged(FName ModuleName, EModuleChangeReason Reason)
-	{
-		if (Reason == EModuleChangeReason::ModuleLoaded && ModuleName == TEXT("Suzie"))
-		{
-			LoadAndApply();
-			bAppliedAfterSuzie = true;
-		}
-	}
 
 	void OnAssetLoaded(UObject* LoadedObject)
 	{
@@ -144,9 +116,7 @@ private:
 	FShoehornRuleSet RuleSet;
 	FShoehornApplyStats TotalStats;
 	TSet<FString> AppliedKeys;
-	bool bAppliedAfterSuzie = false;
-	FDelegateHandle PostEngineInitHandle;
-	FDelegateHandle ModulesChangedHandle;
+	FDelegateHandle AllModulesLoadedHandle;
 	FDelegateHandle AssetLoadedHandle;
 	IConsoleObject* StatusCmd = nullptr;
 	IConsoleObject* ReloadCmd = nullptr;

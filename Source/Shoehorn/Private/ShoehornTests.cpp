@@ -22,7 +22,7 @@ bool FShoehornMonotonicMergeTest::RunTest(const FString& Parameters)
 			/* Block comment */
 			"/Script/Engine.Actor": {
 				"CustomTimeDilation": "readable", // trailing comment
-				"Owner": { "widen": "/Script/Engine.Actor" }
+				"Owner": { "widen": { "from": "/Script/Engine.Pawn", "to": "/Script/Engine.Actor" } }
 			}
 		}
 	})");
@@ -31,7 +31,7 @@ bool FShoehornMonotonicMergeTest::RunTest(const FString& Parameters)
 		"properties": {
 			"/Script/Engine.Actor": {
 				"CustomTimeDilation": ["writable", "edit"],
-				"Owner": { "widen": "/Script/CoreUObject.Object" }
+				"Owner": { "widen": { "from": "/Script/Engine.Pawn", "to": "/Script/CoreUObject.Object" } }
 			}
 		}
 	})");
@@ -60,8 +60,7 @@ bool FShoehornMonotonicMergeTest::RunTest(const FString& Parameters)
 		FString Error;
 		UClass* Resolved = Shoehorn::ResolveWidestCommonAncestor(
 			APawn::StaticClass(),
-			OwnerRule->WidenCandidatePaths,
-			OwnerRule->WidenSources,
+			OwnerRule->Widens,
 			TEXT("Test:Owner"),
 			Error);
 		TestEqual(TEXT("Most general ancestor wins (UObject over AActor)"), Resolved, UObject::StaticClass());
@@ -78,17 +77,32 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FShoehornUnsafeWidenRejectedTest::RunTest(const FString& Parameters)
 {
-	FString Error;
-	// Attempting to widen AActor to APawn (a child, NOT an ancestor) must be rejected
-	UClass* Result = Shoehorn::ResolveWidestCommonAncestor(
-		AActor::StaticClass(),
-		{ TEXT("/Script/Engine.Pawn") },
-		{ TEXT("BadMod") },
-		TEXT("Test:BadWiden"),
-		Error);
+	// 1. Attempting to widen AActor to APawn (a child, NOT an ancestor) must be rejected
+	{
+		FString Error;
+		UClass* Result = Shoehorn::ResolveWidestCommonAncestor(
+			AActor::StaticClass(),
+			{ { TEXT("/Script/Engine.Actor"), TEXT("/Script/Engine.Pawn"), TEXT("BadMod") } },
+			TEXT("Test:BadWiden"),
+			Error);
 
-	TestNull(TEXT("Unsafe widen returns null"), Result);
-	TestTrue(TEXT("Error mentions non-ancestor"), Error.Contains(TEXT("non-ancestor")));
+		TestNull(TEXT("Unsafe widen returns null"), Result);
+		TestTrue(TEXT("Error mentions non-ancestor"), Error.Contains(TEXT("non-ancestor")));
+	}
+
+	// 2. Mismatched 'from' must be rejected even when 'to' is a valid ancestor
+	{
+		FString Error;
+		UClass* Result = Shoehorn::ResolveWidestCommonAncestor(
+			APawn::StaticClass(),
+			{ { TEXT("/Script/Engine.Actor"), TEXT("/Script/CoreUObject.Object"), TEXT("StaleMod") } },
+			TEXT("Test:StaleFrom"),
+			Error);
+
+		TestNull(TEXT("Mismatched from returns null"), Result);
+		TestTrue(TEXT("Error mentions expected class"), Error.Contains(TEXT("expected '/Script/Engine.Actor'")));
+	}
+
 	return true;
 }
 
@@ -126,6 +140,7 @@ bool FShoehornNativeEngineAndSuzieTest::RunTest(const FString& Parameters)
 		if (MaxRes)
 		{
 			const EPropertyFlags OrigHouseFlags = MaxRes->PropertyFlags;
+			MaxRes->SetPropertyFlags(CPF_BlueprintReadOnly | CPF_EditConst);
 			FShoehornRuleSet Rules;
 			Shoehorn::ParseAndMergeJson(
 				TEXT(R"({ "properties": { "/Script/ProjectArco.House": { "m_maxResidents": ["writable", "edit"] } } })"),
@@ -198,7 +213,7 @@ bool FShoehornRetypeTest::RunTest(const FString& Parameters)
 		AddExpectedError(TEXT("refusing unsafe retype"), EAutomationExpectedErrorFlags::Contains, 1);
 		FShoehornRuleSet Rules;
 		Shoehorn::ParseAndMergeJson(
-			TEXT(R"({ "properties": { "/Script/Engine.Actor": { "Owner": { "retype": "IntProperty" } } } })"),
+			TEXT(R"({ "properties": { "/Script/Engine.Actor": { "Owner": { "retype": { "from": "ObjectProperty", "to": "IntProperty" } } } } })"),
 			TEXT("UnsafeRetypeTest"),
 			Rules);
 		const FShoehornApplyStats Stats = Shoehorn::ApplyRuleSet(Rules);
@@ -213,10 +228,23 @@ bool FShoehornRetypeTest::RunTest(const FString& Parameters)
 		FProperty* OrigProp = CellStruct->FindPropertyByName(TEXT("OreTracesOrPollution"));
 		if (OrigProp && CastField<FUInt16Property>(OrigProp))
 		{
+			// 2a. Wrong 'from' must fail
+			{
+				AddExpectedError(TEXT("expected 'Int16Property'"), EAutomationExpectedErrorFlags::Contains, 1);
+				FShoehornRuleSet BadRules;
+				Shoehorn::ParseAndMergeJson(
+					TEXT(R"({ "properties": { "/Script/SystemCore.TerrainCell": { "OreTracesOrPollution": { "retype": { "from": "Int16Property", "to": "IntProperty" } } } } })"),
+					TEXT("StaleRetypeTest"),
+					BadRules);
+				const FShoehornApplyStats BadStats = Shoehorn::ApplyRuleSet(BadRules);
+				TestEqual(TEXT("Wrong 'from' produces 1 error"), BadStats.Errors, 1);
+			}
+
+			// 2b. Correct 'from' succeeds
 			const int32 OrigOffset = OrigProp->GetOffset_ForInternal();
 			FShoehornRuleSet Rules;
 			Shoehorn::ParseAndMergeJson(
-				TEXT(R"({ "properties": { "/Script/SystemCore.TerrainCell": { "OreTracesOrPollution": { "access": "readable", "retype": "IntProperty" } } } })"),
+				TEXT(R"({ "properties": { "/Script/SystemCore.TerrainCell": { "OreTracesOrPollution": { "access": "readable", "retype": { "from": "UInt16Property", "to": "IntProperty" } } } } })"),
 				TEXT("RetypeTest"),
 				Rules);
 			const FShoehornApplyStats Stats = Shoehorn::ApplyRuleSet(Rules);

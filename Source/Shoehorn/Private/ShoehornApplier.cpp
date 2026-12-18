@@ -151,12 +151,12 @@ namespace
 
 	bool WidenPropertyClass(
 		FProperty* Prop,
-		const TArray<FString>& Candidates,
-		const TArray<FString>& Sources,
+		const TArray<FShoehornTypeChange>& Widens,
 		const FString& ContextLabel,
+		bool bSkipFromCheck,
 		FShoehornApplyStats& Stats)
 	{
-		if (Candidates.Num() == 0)
+		if (Widens.Num() == 0)
 		{
 			return false;
 		}
@@ -179,7 +179,7 @@ namespace
 		if (FClassProperty* ClassProp = CastField<FClassProperty>(TargetProp))
 		{
 			FString Error;
-			UClass* Target = Shoehorn::ResolveWidestCommonAncestor(ClassProp->MetaClass, Candidates, Sources, ContextLabel, Error);
+			UClass* Target = Shoehorn::ResolveWidestCommonAncestor(ClassProp->MetaClass, Widens, ContextLabel, Error, bSkipFromCheck);
 			if (!Target)
 			{
 				UE_LOG(LogShoehorn, Error, TEXT("%s"), *Error);
@@ -197,7 +197,7 @@ namespace
 		if (FSoftClassProperty* SoftClassProp = CastField<FSoftClassProperty>(TargetProp))
 		{
 			FString Error;
-			UClass* Target = Shoehorn::ResolveWidestCommonAncestor(SoftClassProp->MetaClass, Candidates, Sources, ContextLabel, Error);
+			UClass* Target = Shoehorn::ResolveWidestCommonAncestor(SoftClassProp->MetaClass, Widens, ContextLabel, Error, bSkipFromCheck);
 			if (!Target)
 			{
 				UE_LOG(LogShoehorn, Error, TEXT("%s"), *Error);
@@ -215,7 +215,7 @@ namespace
 		if (FObjectPropertyBase* ObjProp = CastField<FObjectPropertyBase>(TargetProp))
 		{
 			FString Error;
-			UClass* Target = Shoehorn::ResolveWidestCommonAncestor(ObjProp->PropertyClass, Candidates, Sources, ContextLabel, Error);
+			UClass* Target = Shoehorn::ResolveWidestCommonAncestor(ObjProp->PropertyClass, Widens, ContextLabel, Error, bSkipFromCheck);
 			if (!Target)
 			{
 				UE_LOG(LogShoehorn, Error, TEXT("%s"), *Error);
@@ -306,26 +306,27 @@ namespace
 	FProperty* RetypePropertyInStruct(
 		UStruct* Struct,
 		FProperty* OldProp,
-		const TArray<FString>& Candidates,
-		const TArray<FString>& Sources,
+		const TArray<FShoehornTypeChange>& Retypes,
 		const FString& ContextLabel,
+		bool bSkipFromCheck,
 		FShoehornApplyStats& Stats)
 	{
-		if (Candidates.Num() == 0 || !Struct || !OldProp)
+		if (Retypes.Num() == 0 || !Struct || !OldProp)
 		{
 			return OldProp;
 		}
 
+		const FString ActualTypeName = OldProp->GetClass()->GetName();
+
 		// Resolve target monotonically across candidates (Int64 > Int32, Double > Float)
 		EShoehornScalarTarget Target = EShoehornScalarTarget::None;
-		for (int32 Idx = 0; Idx < Candidates.Num(); ++Idx)
+		for (const FShoehornTypeChange& Entry : Retypes)
 		{
 			EShoehornScalarTarget Cand = EShoehornScalarTarget::None;
-			const FString Source = Sources.IsValidIndex(Idx) ? Sources[Idx] : TEXT("<unknown>");
-			if (!ParseScalarTarget(Candidates[Idx], Cand))
+			if (!ParseScalarTarget(Entry.To, Cand))
 			{
 				UE_LOG(LogShoehorn, Error, TEXT("%s: unsupported retype target '%s' (from %s)"),
-					*ContextLabel, *Candidates[Idx], *Source);
+					*ContextLabel, *Entry.To, *Entry.Source);
 				++Stats.Errors;
 				return OldProp;
 			}
@@ -346,18 +347,10 @@ namespace
 			else if (Target != Cand)
 			{
 				UE_LOG(LogShoehorn, Error, TEXT("%s: incompatible retype targets (from %s)"),
-					*ContextLabel, *Source);
+					*ContextLabel, *Entry.Source);
 				++Stats.Errors;
 				return OldProp;
 			}
-		}
-
-		if (!IsWhitelistedScalarSource(OldProp, Target))
-		{
-			UE_LOG(LogShoehorn, Error, TEXT("%s: refusing unsafe retype from '%s'"),
-				*ContextLabel, *OldProp->GetClass()->GetName());
-			++Stats.Errors;
-			return OldProp;
 		}
 
 		// No-op if the property is already the requested scalar type
@@ -368,6 +361,41 @@ namespace
 			|| (Target == EShoehornScalarTarget::Double && CastField<FDoubleProperty>(OldProp) != nullptr);
 		if (bAlreadyTarget)
 		{
+			if (!bSkipFromCheck)
+			{
+				for (const FShoehornTypeChange& Entry : Retypes)
+				{
+					if (!ActualTypeName.Equals(Entry.From, ESearchCase::IgnoreCase))
+					{
+						UE_LOG(LogShoehorn, Error, TEXT("%s: expected '%s' but found '%s' (from %s); the game may have changed"),
+							*ContextLabel, *Entry.From, *ActualTypeName, *Entry.Source);
+						++Stats.Errors;
+						return OldProp;
+					}
+				}
+			}
+			return OldProp;
+		}
+
+		if (!bSkipFromCheck)
+		{
+			for (const FShoehornTypeChange& Entry : Retypes)
+			{
+				if (!ActualTypeName.Equals(Entry.From, ESearchCase::IgnoreCase))
+				{
+					UE_LOG(LogShoehorn, Error, TEXT("%s: expected '%s' but found '%s' (from %s); the game may have changed"),
+						*ContextLabel, *Entry.From, *ActualTypeName, *Entry.Source);
+					++Stats.Errors;
+					return OldProp;
+				}
+			}
+		}
+
+		if (!IsWhitelistedScalarSource(OldProp, Target))
+		{
+			UE_LOG(LogShoehorn, Error, TEXT("%s: refusing unsafe retype from '%s'"),
+				*ContextLabel, *ActualTypeName);
+			++Stats.Errors;
 			return OldProp;
 		}
 
@@ -448,13 +476,17 @@ namespace
 			return false;
 		}
 
+		const FString Key = FString::Printf(TEXT("prop:%s:%s"),
+			*Struct->GetPathName().ToLower(), *Prop->GetName().ToLower());
+		const bool bAlreadyApplied = AppliedKeys && AppliedKeys->Contains(Key);
+
 		const int32 ErrorsBefore = Stats.Errors;
 		const EPropertyFlags OrigFlags = Prop->PropertyFlags;
 		bool bStructuralChange = false;
 
-		if (Rule.RetypeCandidates.Num() > 0)
+		if (Rule.Retypes.Num() > 0)
 		{
-			FProperty* Replaced = RetypePropertyInStruct(Struct, Prop, Rule.RetypeCandidates, Rule.RetypeSources, ContextLabel, Stats);
+			FProperty* Replaced = RetypePropertyInStruct(Struct, Prop, Rule.Retypes, ContextLabel, bAlreadyApplied, Stats);
 			if (Replaced != Prop)
 			{
 				Prop = Replaced;
@@ -509,16 +541,14 @@ namespace
 			}
 		}
 
-		if (Rule.WidenCandidatePaths.Num() > 0)
+		if (Rule.Widens.Num() > 0)
 		{
-			if (WidenPropertyClass(Prop, Rule.WidenCandidatePaths, Rule.WidenSources, ContextLabel, Stats))
+			if (WidenPropertyClass(Prop, Rule.Widens, ContextLabel, bAlreadyApplied, Stats))
 			{
 				bStructuralChange = true;
 			}
 		}
 
-		const FString Key = FString::Printf(TEXT("prop:%s:%s"),
-			*Struct->GetPathName().ToLower(), *Prop->GetName().ToLower());
 		const bool bChanged = bStructuralChange || (Prop->PropertyFlags != OrigFlags);
 
 		if (bChanged)
@@ -529,7 +559,7 @@ namespace
 				AppliedKeys->Add(Key);
 			}
 		}
-		else if (Stats.Errors == ErrorsBefore && (!AppliedKeys || !AppliedKeys->Contains(Key)))
+		else if (Stats.Errors == ErrorsBefore && !bAlreadyApplied)
 		{
 			ReportNoOp(ContextLabel, Rule.Sources, Stats);
 		}
@@ -594,7 +624,11 @@ namespace
 			}
 		}
 
-		for (const auto& ParamPair : Rule.WidenParamCandidates)
+		const FString Key = FString::Printf(TEXT("func:%s:%s"),
+			*Class->GetPathName().ToLower(), *Func->GetName().ToLower());
+		const bool bAlreadyApplied = AppliedKeys && AppliedKeys->Contains(Key);
+
+		for (const auto& ParamPair : Rule.WidenParams)
 		{
 			FProperty* ParamProp = FindPropertyCaseInsensitive(Func, ParamPair.Key);
 			if (!ParamProp)
@@ -603,16 +637,13 @@ namespace
 				++Stats.Warnings;
 				continue;
 			}
-			const TArray<FString>& ParamSources = Rule.WidenParamSources.FindChecked(ParamPair.Key);
-			if (WidenPropertyClass(ParamProp, ParamPair.Value, ParamSources,
-				FString::Printf(TEXT("%s(%s)"), *ContextLabel, *ParamPair.Key), Stats))
+			if (WidenPropertyClass(ParamProp, ParamPair.Value,
+				FString::Printf(TEXT("%s(%s)"), *ContextLabel, *ParamPair.Key), bAlreadyApplied, Stats))
 			{
 				bParamChanged = true;
 			}
 		}
 
-		const FString Key = FString::Printf(TEXT("func:%s:%s"),
-			*Class->GetPathName().ToLower(), *Func->GetName().ToLower());
 		const bool bChanged = bParamChanged || (Func->FunctionFlags != OrigFlags);
 
 		if (bChanged)
@@ -623,7 +654,7 @@ namespace
 				AppliedKeys->Add(Key);
 			}
 		}
-		else if (Stats.Errors == ErrorsBefore && (!AppliedKeys || !AppliedKeys->Contains(Key)))
+		else if (Stats.Errors == ErrorsBefore && !bAlreadyApplied)
 		{
 			ReportNoOp(ContextLabel, Rule.Sources, Stats);
 		}
@@ -694,10 +725,10 @@ namespace
 
 UClass* Shoehorn::ResolveWidestCommonAncestor(
 	UClass* OriginalClass,
-	const TArray<FString>& CandidatePaths,
-	const TArray<FString>& Sources,
+	const TArray<FShoehornTypeChange>& Widens,
 	const FString& ContextLabel,
-	FString& OutError)
+	FString& OutError,
+	bool bSkipFromCheck)
 {
 	if (!OriginalClass)
 	{
@@ -705,18 +736,31 @@ UClass* Shoehorn::ResolveWidestCommonAncestor(
 		return nullptr;
 	}
 
+	const FString ActualPath = OriginalClass->GetPathName();
+	if (!bSkipFromCheck)
+	{
+		for (const FShoehornTypeChange& Entry : Widens)
+		{
+			if (!ActualPath.Equals(Entry.From, ESearchCase::IgnoreCase))
+			{
+				OutError = FString::Printf(
+					TEXT("%s: expected '%s' but found '%s' (from %s); the game may have changed"),
+					*ContextLabel, *Entry.From, *ActualPath, *Entry.Source);
+				return nullptr;
+			}
+		}
+	}
+
 	UClass* Widest = nullptr;
 	FString WidestSource;
 
-	for (int32 Idx = 0; Idx < CandidatePaths.Num(); ++Idx)
+	for (const FShoehornTypeChange& Entry : Widens)
 	{
-		const FString& CandPath = CandidatePaths[Idx];
-		const FString Source = Sources.IsValidIndex(Idx) ? Sources[Idx] : TEXT("<unknown>");
-		UClass* CandClass = FindClassByPath(CandPath);
+		UClass* CandClass = FindClassByPath(Entry.To);
 		if (!CandClass)
 		{
 			OutError = FString::Printf(TEXT("%s: widen target class '%s' not found (from %s)"),
-				*ContextLabel, *CandPath, *Source);
+				*ContextLabel, *Entry.To, *Entry.Source);
 			return nullptr;
 		}
 
@@ -725,26 +769,26 @@ UClass* Shoehorn::ResolveWidestCommonAncestor(
 		{
 			OutError = FString::Printf(
 				TEXT("%s: refusing unsafe widen from '%s' to non-ancestor '%s' (from %s)"),
-				*ContextLabel, *OriginalClass->GetPathName(), *CandClass->GetPathName(), *Source);
+				*ContextLabel, *ActualPath, *CandClass->GetPathName(), *Entry.Source);
 			return nullptr;
 		}
 
 		if (!Widest)
 		{
 			Widest = CandClass;
-			WidestSource = Source;
+			WidestSource = Entry.Source;
 		}
 		else if (Widest->IsChildOf(CandClass))
 		{
 			// CandClass is a more general ancestor than Widest
 			Widest = CandClass;
-			WidestSource = Source;
+			WidestSource = Entry.Source;
 		}
 		else if (!CandClass->IsChildOf(Widest))
 		{
 			OutError = FString::Printf(
 				TEXT("%s: conflicting widen targets '%s' (%s) and '%s' (%s)"),
-				*ContextLabel, *Widest->GetPathName(), *WidestSource, *CandClass->GetPathName(), *Source);
+				*ContextLabel, *Widest->GetPathName(), *WidestSource, *CandClass->GetPathName(), *Entry.Source);
 			return nullptr;
 		}
 	}
