@@ -60,7 +60,7 @@ Override files use JSONC (JSON with `//` and `/* */` comments):
 - **Functions**: `"callable"`, `"pure"`, `"overrideable"`, or an object with `callable`, `pure`, `overrideable`, `widenParams`, `setFlags`, and `clearFlags`.
 - **Types**: `"blueprintType"`, `"blueprintable"`.
 
-When multiple files override the same field, the most relaxed rule wins. Type widening only allows ancestor classes of the original type.
+When multiple files override the same field, the most relaxed rule wins. Type widening only allows ancestor classes of the original type. Overrides that have no effect (the target already satisfies them) are reported as errors by default (`bErrorOnNoOpOverrides` in `DefaultShoehorn.ini`).
 
 ## Console commands
 

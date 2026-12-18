@@ -73,26 +73,28 @@ struct FShoehornApplyStats
 	int32 PropertiesApplied = 0;
 	int32 FunctionsApplied = 0;
 	int32 TypesApplied = 0;
+	int32 NoOps = 0;
 	int32 Warnings = 0;
 	int32 Errors = 0;
 };
 
 namespace Shoehorn
 {
-	// Discover all shoehorn.json files in Config/, Content/Mods/*/, and Plugins/*/Config/
+	// Discover all shoehorn.jsonc files from UShoehornSettings
 	TArray<FString> DiscoverConfigFiles();
 
-	// Parse a single JSON string and merge its rules monotonically into OutRuleSet
+	// Parse a single JSONC string and merge its rules monotonically into OutRuleSet
 	bool ParseAndMergeJson(const FString& JsonText, const FString& SourceLabel, FShoehornRuleSet& OutRuleSet);
 
 	// Load and merge all files from FilePaths
 	FShoehornRuleSet LoadRuleSet(const TArray<FString>& FilePaths);
 
-	// Apply all /Script/ rules and any already-loaded /Game/ rules
-	FShoehornApplyStats ApplyRuleSet(const FShoehornRuleSet& RuleSet);
+	// Apply all /Script/ rules and any already-loaded /Game/ rules.
+	// AppliedKeys tracks rules already patched in this session so reloads do not trigger false no-op errors.
+	FShoehornApplyStats ApplyRuleSet(const FShoehornRuleSet& RuleSet, TSet<FString>* AppliedKeys = nullptr);
 
 	// Apply any rules matching a single newly-loaded UObject (e.g. UBlueprint or UBlueprintGeneratedClass)
-	FShoehornApplyStats ApplyRulesToObject(const FShoehornRuleSet& RuleSet, UObject* LoadedObject);
+	FShoehornApplyStats ApplyRulesToObject(const FShoehornRuleSet& RuleSet, UObject* LoadedObject, TSet<FString>* AppliedKeys = nullptr);
 
 	// Resolve the most general ancestor among CandidatePaths (returns empty string if incompatible)
 	UClass* ResolveWidestCommonAncestor(

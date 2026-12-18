@@ -89,12 +89,13 @@ private:
 		{
 			return;
 		}
-		const FShoehornApplyStats Delta = Shoehorn::ApplyRulesToObject(RuleSet, LoadedObject);
+		const FShoehornApplyStats Delta = Shoehorn::ApplyRulesToObject(RuleSet, LoadedObject, &AppliedKeys);
 		if (Delta.PropertiesApplied > 0 || Delta.FunctionsApplied > 0 || Delta.TypesApplied > 0)
 		{
 			TotalStats.PropertiesApplied += Delta.PropertiesApplied;
 			TotalStats.FunctionsApplied += Delta.FunctionsApplied;
 			TotalStats.TypesApplied += Delta.TypesApplied;
+			TotalStats.NoOps += Delta.NoOps;
 			TotalStats.Warnings += Delta.Warnings;
 			TotalStats.Errors += Delta.Errors;
 
@@ -114,14 +115,15 @@ private:
 			UE_LOG(LogShoehorn, Error, TEXT("%s"), *Err);
 		}
 
-		TotalStats = Shoehorn::ApplyRuleSet(RuleSet);
+		TotalStats = Shoehorn::ApplyRuleSet(RuleSet, &AppliedKeys);
 
 		UE_LOG(LogShoehorn, Display,
-			TEXT("Shoehorn: loaded %d file(s), applied %d prop / %d func / %d type override(s) (%d warning(s), %d error(s))"),
+			TEXT("Shoehorn: loaded %d file(s), applied %d prop / %d func / %d type override(s) (%d no-op(s), %d warning(s), %d error(s))"),
 			RuleSet.LoadedFiles.Num(),
 			TotalStats.PropertiesApplied,
 			TotalStats.FunctionsApplied,
 			TotalStats.TypesApplied,
+			TotalStats.NoOps,
 			TotalStats.Warnings,
 			TotalStats.Errors + RuleSet.ParseErrors.Num());
 	}
@@ -141,6 +143,7 @@ private:
 
 	FShoehornRuleSet RuleSet;
 	FShoehornApplyStats TotalStats;
+	TSet<FString> AppliedKeys;
 	bool bAppliedAfterSuzie = false;
 	FDelegateHandle PostEngineInitHandle;
 	FDelegateHandle ModulesChangedHandle;

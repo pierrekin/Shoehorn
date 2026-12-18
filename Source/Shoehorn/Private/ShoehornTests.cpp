@@ -236,4 +236,53 @@ bool FShoehornRetypeTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FShoehornNoOpOverrideTest,
+	"Shoehorn.NoOpOverride",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FShoehornNoOpOverrideTest::RunTest(const FString& Parameters)
+{
+	// 1. AActor::CustomTimeDilation is already BlueprintReadWrite -> "readable" is a no-op error
+	{
+		AddExpectedError(TEXT("override has no effect"), EAutomationExpectedErrorFlags::Contains, 1);
+		FShoehornRuleSet Rules;
+		Shoehorn::ParseAndMergeJson(
+			TEXT(R"({ "properties": { "/Script/Engine.Actor": { "CustomTimeDilation": "readable" } } })"),
+			TEXT("RedundantMod"),
+			Rules);
+		TSet<FString> AppliedKeys;
+		const FShoehornApplyStats Stats = Shoehorn::ApplyRuleSet(Rules, &AppliedKeys);
+		TestEqual(TEXT("0 props applied"), Stats.PropertiesApplied, 0);
+		TestEqual(TEXT("1 no-op recorded"), Stats.NoOps, 1);
+		TestEqual(TEXT("1 error recorded"), Stats.Errors, 1);
+	}
+
+	// 2. Real override followed by reload in the same session does NOT trigger a false no-op error
+	FProperty* OwnerProp = AActor::StaticClass()->FindPropertyByName(TEXT("Owner"));
+	TestNotNull(TEXT("AActor::Owner exists"), OwnerProp);
+	if (!OwnerProp) return false;
+
+	const EPropertyFlags OrigFlags = OwnerProp->PropertyFlags;
+	{
+		FShoehornRuleSet Rules;
+		Shoehorn::ParseAndMergeJson(
+			TEXT(R"({ "properties": { "/Script/Engine.Actor": { "Owner": "writable" } } })"),
+			TEXT("ValidMod"),
+			Rules);
+		TSet<FString> AppliedKeys;
+		const FShoehornApplyStats First = Shoehorn::ApplyRuleSet(Rules, &AppliedKeys);
+		TestEqual(TEXT("First apply changes 1 prop"), First.PropertiesApplied, 1);
+		TestEqual(TEXT("First apply 0 no-ops"), First.NoOps, 0);
+		TestEqual(TEXT("First apply 0 errors"), First.Errors, 0);
+
+		const FShoehornApplyStats Reload = Shoehorn::ApplyRuleSet(Rules, &AppliedKeys);
+		TestEqual(TEXT("Reload 0 no-ops"), Reload.NoOps, 0);
+		TestEqual(TEXT("Reload 0 errors"), Reload.Errors, 0);
+	}
+	OwnerProp->PropertyFlags = OrigFlags;
+
+	return true;
+}
+
 #endif
