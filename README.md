@@ -56,7 +56,7 @@ Override files use JSONC (JSON with `//` and `/* */` comments):
 
 ### Options
 
-- **Properties**: `"readable"`, `"writable"`, `"edit"` (clears `CPF_EditConst`), or an object with `access`, `edit`, `widen`, `setFlags`, and `clearFlags`.
+- **Properties**: `"readable"`, `"writable"`, `"edit"` (clears `CPF_EditConst`), or an object with `access`, `edit`, `widen`, `retype` (`"IntProperty"`, `"Int64Property"`, `"FloatProperty"`, `"DoubleProperty"` for compatible scalar fields like `uint16` → `int32`), `setFlags`, and `clearFlags`.
 - **Functions**: `"callable"`, `"pure"`, `"overrideable"`, or an object with `callable`, `pure`, `overrideable`, `widenParams`, `setFlags`, and `clearFlags`.
 - **Types**: `"blueprintType"`, `"blueprintable"`.
 

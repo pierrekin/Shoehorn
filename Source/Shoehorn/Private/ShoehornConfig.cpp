@@ -246,6 +246,12 @@ namespace
 				Rule.WidenCandidatePaths.Add(WidenStr);
 				Rule.WidenSources.Add(SourceLabel);
 			}
+			FString RetypeStr;
+			if (Obj->TryGetStringField(TEXT("retype"), RetypeStr) && !RetypeStr.IsEmpty())
+			{
+				Rule.RetypeCandidates.Add(RetypeStr);
+				Rule.RetypeSources.Add(SourceLabel);
+			}
 			const TArray<TSharedPtr<FJsonValue>>* SetArr = nullptr;
 			if (Obj->TryGetArrayField(TEXT("setFlags"), SetArr))
 			{

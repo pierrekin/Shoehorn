@@ -186,4 +186,54 @@ bool FShoehornCookedBlueprintTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FShoehornRetypeTest,
+	"Shoehorn.Retype",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FShoehornRetypeTest::RunTest(const FString& Parameters)
+{
+	// 1. Unsafe retype (object property -> IntProperty) must be rejected
+	{
+		AddExpectedError(TEXT("refusing unsafe retype"), EAutomationExpectedErrorFlags::Contains, 1);
+		FShoehornRuleSet Rules;
+		Shoehorn::ParseAndMergeJson(
+			TEXT(R"({ "properties": { "/Script/Engine.Actor": { "Owner": { "retype": "IntProperty" } } } })"),
+			TEXT("UnsafeRetypeTest"),
+			Rules);
+		const FShoehornApplyStats Stats = Shoehorn::ApplyRuleSet(Rules);
+		TestEqual(TEXT("Unsafe retype produces 1 error"), Stats.Errors, 1);
+		TestNotNull(TEXT("AActor::Owner remains an FObjectProperty"),
+			CastField<FObjectPropertyBase>(AActor::StaticClass()->FindPropertyByName(TEXT("Owner"))));
+	}
+
+	// 2. Real Suzie struct retype: SystemCore.TerrainCell::OreTracesOrPollution (uint16 -> int32)
+	if (UScriptStruct* CellStruct = FindObject<UScriptStruct>(nullptr, TEXT("/Script/SystemCore.TerrainCell")))
+	{
+		FProperty* OrigProp = CellStruct->FindPropertyByName(TEXT("OreTracesOrPollution"));
+		if (OrigProp && CastField<FUInt16Property>(OrigProp))
+		{
+			const int32 OrigOffset = OrigProp->GetOffset_ForInternal();
+			FShoehornRuleSet Rules;
+			Shoehorn::ParseAndMergeJson(
+				TEXT(R"({ "properties": { "/Script/SystemCore.TerrainCell": { "OreTracesOrPollution": { "access": "readable", "retype": "IntProperty" } } } })"),
+				TEXT("RetypeTest"),
+				Rules);
+			const FShoehornApplyStats Stats = Shoehorn::ApplyRuleSet(Rules);
+			TestEqual(TEXT("Retype succeeded with 0 errors"), Stats.Errors, 0);
+			TestEqual(TEXT("1 prop applied"), Stats.PropertiesApplied, 1);
+
+			FProperty* NewProp = CellStruct->FindPropertyByName(TEXT("OreTracesOrPollution"));
+			TestNotNull(TEXT("Replaced property is FIntProperty"), CastField<FIntProperty>(NewProp));
+			if (NewProp)
+			{
+				TestEqual(TEXT("Offset preserved"), NewProp->GetOffset_ForInternal(), OrigOffset);
+				TestTrue(TEXT("BlueprintVisible set"), NewProp->HasAnyPropertyFlags(CPF_BlueprintVisible));
+			}
+		}
+	}
+
+	return true;
+}
+
 #endif

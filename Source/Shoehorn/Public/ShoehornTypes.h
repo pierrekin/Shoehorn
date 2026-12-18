@@ -18,6 +18,8 @@ struct FShoehornPropertyRule
 	FString WidenClassPath;
 	TArray<FString> WidenCandidatePaths;
 	TArray<FString> WidenSources;
+	TArray<FString> RetypeCandidates;
+	TArray<FString> RetypeSources;
 	TSet<FString> SetFlags;
 	TSet<FString> ClearFlags;
 	TArray<FString> Sources;

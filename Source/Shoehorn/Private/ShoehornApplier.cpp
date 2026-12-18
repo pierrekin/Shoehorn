@@ -204,6 +204,195 @@ namespace
 		return false;
 	}
 
+	enum class EShoehornScalarTarget : uint8
+	{
+		None = 0,
+		Int32,
+		Int64,
+		Float,
+		Double,
+	};
+
+	bool ParseScalarTarget(const FString& Name, EShoehornScalarTarget& OutTarget)
+	{
+		const FString Lower = Name.ToLower();
+		if (Lower == TEXT("intproperty") || Lower == TEXT("int") || Lower == TEXT("int32"))
+		{
+			OutTarget = EShoehornScalarTarget::Int32;
+			return true;
+		}
+		if (Lower == TEXT("int64property") || Lower == TEXT("int64"))
+		{
+			OutTarget = EShoehornScalarTarget::Int64;
+			return true;
+		}
+		if (Lower == TEXT("floatproperty") || Lower == TEXT("float"))
+		{
+			OutTarget = EShoehornScalarTarget::Float;
+			return true;
+		}
+		if (Lower == TEXT("doubleproperty") || Lower == TEXT("double"))
+		{
+			OutTarget = EShoehornScalarTarget::Double;
+			return true;
+		}
+		return false;
+	}
+
+	bool IsWhitelistedScalarSource(const FProperty* Prop, EShoehornScalarTarget Target)
+	{
+		if (!Prop)
+		{
+			return false;
+		}
+		if (Target == EShoehornScalarTarget::Int32)
+		{
+			return CastField<FInt8Property>(Prop) != nullptr
+				|| CastField<FInt16Property>(Prop) != nullptr
+				|| CastField<FUInt16Property>(Prop) != nullptr
+				|| CastField<FUInt32Property>(Prop) != nullptr
+				|| CastField<FIntProperty>(Prop) != nullptr;
+		}
+		if (Target == EShoehornScalarTarget::Int64)
+		{
+			return CastField<FInt8Property>(Prop) != nullptr
+				|| CastField<FInt16Property>(Prop) != nullptr
+				|| CastField<FUInt16Property>(Prop) != nullptr
+				|| CastField<FIntProperty>(Prop) != nullptr
+				|| CastField<FUInt32Property>(Prop) != nullptr
+				|| CastField<FUInt64Property>(Prop) != nullptr
+				|| CastField<FInt64Property>(Prop) != nullptr;
+		}
+		if (Target == EShoehornScalarTarget::Float || Target == EShoehornScalarTarget::Double)
+		{
+			return CastField<FFloatProperty>(Prop) != nullptr
+				|| CastField<FDoubleProperty>(Prop) != nullptr;
+		}
+		return false;
+	}
+
+	FProperty* RetypePropertyInStruct(
+		UStruct* Struct,
+		FProperty* OldProp,
+		const TArray<FString>& Candidates,
+		const TArray<FString>& Sources,
+		const FString& ContextLabel,
+		FShoehornApplyStats& Stats)
+	{
+		if (Candidates.Num() == 0 || !Struct || !OldProp)
+		{
+			return OldProp;
+		}
+
+		// Resolve target monotonically across candidates (Int64 > Int32, Double > Float)
+		EShoehornScalarTarget Target = EShoehornScalarTarget::None;
+		for (int32 Idx = 0; Idx < Candidates.Num(); ++Idx)
+		{
+			EShoehornScalarTarget Cand = EShoehornScalarTarget::None;
+			const FString Source = Sources.IsValidIndex(Idx) ? Sources[Idx] : TEXT("<unknown>");
+			if (!ParseScalarTarget(Candidates[Idx], Cand))
+			{
+				UE_LOG(LogShoehorn, Error, TEXT("%s: unsupported retype target '%s' (from %s)"),
+					*ContextLabel, *Candidates[Idx], *Source);
+				++Stats.Errors;
+				return OldProp;
+			}
+			if (Target == EShoehornScalarTarget::None)
+			{
+				Target = Cand;
+			}
+			else if ((Target == EShoehornScalarTarget::Int32 && Cand == EShoehornScalarTarget::Int64)
+				|| (Target == EShoehornScalarTarget::Int64 && Cand == EShoehornScalarTarget::Int32))
+			{
+				Target = EShoehornScalarTarget::Int64;
+			}
+			else if ((Target == EShoehornScalarTarget::Float && Cand == EShoehornScalarTarget::Double)
+				|| (Target == EShoehornScalarTarget::Double && Cand == EShoehornScalarTarget::Float))
+			{
+				Target = EShoehornScalarTarget::Double;
+			}
+			else if (Target != Cand)
+			{
+				UE_LOG(LogShoehorn, Error, TEXT("%s: incompatible retype targets (from %s)"),
+					*ContextLabel, *Source);
+				++Stats.Errors;
+				return OldProp;
+			}
+		}
+
+		if (!IsWhitelistedScalarSource(OldProp, Target))
+		{
+			UE_LOG(LogShoehorn, Error, TEXT("%s: refusing unsafe retype from '%s'"),
+				*ContextLabel, *OldProp->GetClass()->GetName());
+			++Stats.Errors;
+			return OldProp;
+		}
+
+		// Only replace properties owned directly by Struct
+		FField** PrevChildNext = &Struct->ChildProperties;
+		while (*PrevChildNext && *PrevChildNext != OldProp)
+		{
+			PrevChildNext = &((*PrevChildNext)->Next);
+		}
+		if (*PrevChildNext != OldProp)
+		{
+			UE_LOG(LogShoehorn, Warning, TEXT("%s: cannot retype inherited property; declare retype on the owning struct '%s'"),
+				*ContextLabel, *OldProp->GetOwnerStruct()->GetPathName());
+			++Stats.Warnings;
+			return OldProp;
+		}
+
+		FProperty* NewProp = nullptr;
+		switch (Target)
+		{
+		case EShoehornScalarTarget::Int32:
+			NewProp = new FIntProperty(Struct, OldProp->GetFName());
+			break;
+		case EShoehornScalarTarget::Int64:
+			NewProp = new FInt64Property(Struct, OldProp->GetFName());
+			break;
+		case EShoehornScalarTarget::Float:
+			NewProp = new FFloatProperty(Struct, OldProp->GetFName());
+			break;
+		case EShoehornScalarTarget::Double:
+			NewProp = new FDoubleProperty(Struct, OldProp->GetFName());
+			break;
+		default:
+			return OldProp;
+		}
+
+		struct FPropertyOffsetHelper : public FProperty
+		{
+			static void SetOffset(FProperty* Prop, int32 InOffset)
+			{
+				static_cast<FPropertyOffsetHelper*>(Prop)->SetOffset_Internal(InOffset);
+			}
+		};
+
+		NewProp->PropertyFlags = OldProp->PropertyFlags;
+		NewProp->ArrayDim = OldProp->ArrayDim;
+		NewProp->RepIndex = OldProp->RepIndex;
+		FPropertyOffsetHelper::SetOffset(NewProp, OldProp->GetOffset_ForInternal());
+
+		// Splice into ChildProperties
+		NewProp->Next = OldProp->Next;
+		*PrevChildNext = NewProp;
+
+		// Splice into PropertyLink
+		FProperty** PrevLink = &Struct->PropertyLink;
+		while (*PrevLink && *PrevLink != OldProp)
+		{
+			PrevLink = &((*PrevLink)->PropertyLinkNext);
+		}
+		if (*PrevLink == OldProp)
+		{
+			NewProp->PropertyLinkNext = OldProp->PropertyLinkNext;
+			*PrevLink = NewProp;
+		}
+
+		return NewProp;
+	}
+
 	bool ApplyPropertyRule(UStruct* Struct, const FString& PropName, const FShoehornPropertyRule& Rule, FShoehornApplyStats& Stats)
 	{
 		const FString ContextLabel = FString::Printf(TEXT("%s:%s"), *Struct->GetPathName(), *PropName);
@@ -217,6 +406,16 @@ namespace
 		}
 
 		bool bModified = false;
+
+		if (Rule.RetypeCandidates.Num() > 0)
+		{
+			FProperty* Replaced = RetypePropertyInStruct(Struct, Prop, Rule.RetypeCandidates, Rule.RetypeSources, ContextLabel, Stats);
+			if (Replaced != Prop)
+			{
+				Prop = Replaced;
+				bModified = true;
+			}
+		}
 
 		if (Rule.Access == EShoehornPropertyAccess::Readable)
 		{
