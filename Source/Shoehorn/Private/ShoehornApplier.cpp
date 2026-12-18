@@ -3,6 +3,7 @@
 
 #include "Engine/Blueprint.h"
 #include "Engine/BlueprintGeneratedClass.h"
+#include "Runtime/Launch/Resources/Version.h"
 #include "UObject/UnrealType.h"
 
 namespace
@@ -414,6 +415,7 @@ namespace
 		}
 
 		FProperty* NewProp = nullptr;
+#if ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8)
 		switch (Target)
 		{
 		case EShoehornScalarTarget::Int32:
@@ -431,6 +433,25 @@ namespace
 		default:
 			return OldProp;
 		}
+#else
+		switch (Target)
+		{
+		case EShoehornScalarTarget::Int32:
+			NewProp = new FIntProperty(Struct, OldProp->GetFName(), RF_Public);
+			break;
+		case EShoehornScalarTarget::Int64:
+			NewProp = new FInt64Property(Struct, OldProp->GetFName(), RF_Public);
+			break;
+		case EShoehornScalarTarget::Float:
+			NewProp = new FFloatProperty(Struct, OldProp->GetFName(), RF_Public);
+			break;
+		case EShoehornScalarTarget::Double:
+			NewProp = new FDoubleProperty(Struct, OldProp->GetFName(), RF_Public);
+			break;
+		default:
+			return OldProp;
+		}
+#endif
 
 		struct FPropertyOffsetHelper : public FProperty
 		{
